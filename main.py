@@ -4,8 +4,9 @@ X (Twitter) Profile Scraper — Entry Point
 ==========================================
 
 Usage:
-    python main.py                          Scrape ALL accounts from accounts.csv continuously
+    python main.py                          Scrape ALL accounts from accounts.csv once
     python main.py --account_name BBCWorld  Scrape a single account once
+    Set CONTINUOUS=true in .env to keep polling on a loop.
 """
 
 from __future__ import annotations
@@ -43,7 +44,8 @@ def load_dotenv(path: str = ".env") -> None:
             os.environ.setdefault(key, value)
 
 
-load_dotenv()
+# Always load .env from the same directory as this script, regardless of CWD
+load_dotenv(str(Path(__file__).parent / ".env"))
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Env helpers
@@ -91,12 +93,20 @@ class Config:
     BROWSER_LOCALE: str      = env("BROWSER_LOCALE", "en-US")
     BROWSER_TIMEZONE: str    = env("BROWSER_TIMEZONE", "America/New_York")
 
-    CONTINUOUS: bool         = env_bool("CONTINUOUS", True)
+    CONTINUOUS: bool         = env_bool("CONTINUOUS", False)
     POLL_INTERVAL: int       = env_int("POLL_INTERVAL", 60)
+
+    # Delay between accounts when scraping all accounts in CSV (auth API mode)
+    ACCOUNT_DELAY_MIN: float = env_float("ACCOUNT_DELAY_MIN", 8.0)
+    ACCOUNT_DELAY_MAX: float = env_float("ACCOUNT_DELAY_MAX", 20.0)
+    # How long (seconds) to pause the whole run when X returns persistent 429
+    RATE_LIMIT_COOLDOWN: int = env_int("RATE_LIMIT_COOLDOWN", 300)
 
     SCROLL_PAUSE_MIN: float  = env_float("SCROLL_PAUSE_MIN", 1.5)
     SCROLL_PAUSE_MAX: float  = env_float("SCROLL_PAUSE_MAX", 4.0)
     MAX_CONSECUTIVE_EMPTY: int = env_int("MAX_CONSECUTIVE_EMPTY", 15)
+    # Auth API: stop pagination after this many consecutive pages with 0 new tweets
+    MAX_EMPTY_API_PAGES: int = env_int("MAX_EMPTY_API_PAGES", 3)
 
     HUMAN_MODE: bool         = env_bool("HUMAN_MODE", True)
     HUMAN_DELAY_MIN: float   = env_float("HUMAN_DELAY_MIN", 0.3)
@@ -124,6 +134,21 @@ class Config:
 
     LOG_LEVEL: str           = env("LOG_LEVEL", "INFO")
 
+    # ── Authenticated API mode ─────────────────────────────────────────────
+    # Set USE_AUTH_API=true to use login credentials for full tweet history.
+    # When false the existing guest/DOM scraping is used (original behaviour).
+    USE_AUTH_API: bool       = env_bool("USE_AUTH_API", False)
+    X_USERNAME: str          = env("X_USERNAME", "")
+    X_PASSWORD: str          = env("X_PASSWORD", "")
+    X_EMAIL: str             = env("X_EMAIL", "")
+    X_TEST_ACCOUNT: str      = env("X_TEST_ACCOUNT", "BBCWorld")
+    SESSION_FILE: str        = env("SESSION_FILE", "session.json")
+    # Only keep tweets from this year onwards (0 = fetch all available history)
+    SCRAPE_FROM_YEAR: int    = env_int("SCRAPE_FROM_YEAR", 0)
+
+    # Output toggles
+    SAVE_JSON: bool          = env_bool("SAVE_JSON", True)
+    SAVE_CSV: bool           = env_bool("SAVE_CSV", True)
 
 CFG = Config()
 ROOT_DIR = Path(__file__).resolve().parent
@@ -149,6 +174,10 @@ from x_scraper import (                             # noqa: E402
     scrape_account,
 )
 from logger import log_block                        # noqa: E402
+
+# Auth API scraper (imported here so logger is already set up)
+if CFG.USE_AUTH_API:                                # noqa: E402
+    from auth_scraper import ensure_session, scrape_account_api, RateLimitError  # noqa: E402
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Accounts CSV
@@ -179,6 +208,17 @@ def load_accounts(csv_path: Path = ACCOUNTS_CSV) -> list[str]:
         log.error("No accounts found in %s", csv_path)
         sys.exit(1)
     return accounts
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Helpers
+# ──────────────────────────────────────────────────────────────────────────────
+
+def _sleep_interruptible(seconds: float) -> None:
+    """Sleep in 1-second chunks so Ctrl-C is handled promptly."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        time.sleep(min(1.0, deadline - time.time()))
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 # JSON helpers
@@ -225,7 +265,7 @@ def _compute_date_range(tweets: list[dict]) -> str:
     return newest or oldest or ""
 
 
-def save_tweets(path: Path, account: str, tweets: list[dict]) -> None:
+def save_tweets(path: Path, account: str, tweets: list[dict], save_json: bool = True, save_csv: bool = True) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
 
     # Deduplicate by tweetUrl
@@ -250,15 +290,61 @@ def save_tweets(path: Path, account: str, tweets: list[dict]) -> None:
         "date_range": _compute_date_range(unique),
         "tweets": unique,
     }
-    tmp = path.with_suffix(".tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(payload, fh, ensure_ascii=False, indent=2)
+    if save_json:
+        tmp = path.with_suffix(".tmp")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+        tmp.replace(path)
+        log.info("Saved %d tweets to JSON → %s", len(unique), path)
+
+    # Also save CSV
+    if save_csv:
+        csv_path = path.with_suffix(".csv")
+        _save_csv(csv_path, unique)
+        log.info("Saved %d tweets to CSV → %s", len(unique), csv_path)
+
+
+def _save_csv(path: Path, tweets: list[dict]) -> None:
+    """Write tweets to a CSV file."""
+    import csv
+    fields = ["text", "date", "time", "displayTime", "tweetUrl", "scraped_at"]
+    tmp = path.with_suffix(".csv.tmp")
+    with open(tmp, "w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        for tw in tweets:
+            writer.writerow(tw)
     tmp.replace(path)
-    log.info("Saved %d tweets → %s", len(unique), path)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Process one account (orchestration)
+# Process one account — Auth API mode
+# ──────────────────────────────────────────────────────────────────────────────
+
+def process_account_api(sess: dict, account: str, conn, cfg) -> None:
+    """Scrape @account using authenticated GraphQL API (no browser)."""
+    out_path = _output_path(account)
+    existing_tweets = load_existing_tweets(out_path)
+    scraped_urls = get_scraped_urls(conn, account)
+
+    # Callback: merge new tweets with existing and flush to disk after every page
+    def _on_batch(new_so_far: list[dict]) -> None:
+        save_tweets(out_path, account, new_so_far + existing_tweets, cfg.SAVE_JSON, cfg.SAVE_CSV)
+
+    new_tweets = scrape_account_api(sess, account, conn, scraped_urls, cfg, on_batch=_on_batch)
+
+    if new_tweets:
+        all_tweets = new_tweets + existing_tweets
+        save_tweets(out_path, account, all_tweets, cfg.SAVE_JSON, cfg.SAVE_CSV)
+        log.info("@%s: +%d new, %d total.", account, len(new_tweets), len(all_tweets))
+    else:
+        log.info("@%s: no new tweets found.", account)
+        if not out_path.exists():
+            save_tweets(out_path, account, existing_tweets, cfg.SAVE_JSON, cfg.SAVE_CSV)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Process one account — Guest DOM mode (original)
 # ──────────────────────────────────────────────────────────────────────────────
 
 def process_account(page, account: str, conn, cfg) -> None:
@@ -273,19 +359,23 @@ def process_account(page, account: str, conn, cfg) -> None:
     existing_tweets = load_existing_tweets(out_path)
     scraped_urls = get_scraped_urls(conn, account)
 
-    new_tweets = scrape_account(page, account, conn, scraped_urls, cfg)
+    # Callback: merge new tweets with existing and flush to disk after every scroll
+    def _on_batch(new_so_far: list[dict]) -> None:
+        save_tweets(out_path, account, new_so_far + existing_tweets, cfg.SAVE_JSON, cfg.SAVE_CSV)
+
+    new_tweets = scrape_account(page, account, conn, scraped_urls, cfg, on_batch=_on_batch)
 
     if new_tweets:
         if all(not t.get("text") and not t.get("tweetUrl") for t in new_tweets):
             log_block(ROOT_DIR, account, "All scraped tweets had empty content")
 
         all_tweets = new_tweets + existing_tweets
-        save_tweets(out_path, account, all_tweets)
+        save_tweets(out_path, account, all_tweets, cfg.SAVE_JSON, cfg.SAVE_CSV)
         log.info("@%s: +%d new, %d total.", account, len(new_tweets), len(all_tweets))
     else:
         log.info("@%s: no new tweets found.", account)
         if not out_path.exists():
-            save_tweets(out_path, account, existing_tweets)
+            save_tweets(out_path, account, existing_tweets, cfg.SAVE_JSON, cfg.SAVE_CSV)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -298,8 +388,9 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
-            "  python main.py                          Scrape all accounts in accounts.csv\n"
+            "  python main.py                          Scrape all accounts in accounts.csv (once)\n"
             "  python main.py --account_name BBCWorld   Scrape @BBCWorld only\n"
+            "  CONTINUOUS=true in .env                 Keep looping through all accounts\n"
         ),
     )
     parser.add_argument(
@@ -331,21 +422,15 @@ def main() -> None:
 
     log.info("─" * 56)
     log.info("Accounts     : %s", ", ".join(f"@{a}" for a in accounts))
+    log.info("Scrape mode  : %s", "Auth API (full history)" if CFG.USE_AUTH_API else "Guest DOM")
     log.info("Headless     : %s", CFG.HEADLESS)
     log.info("Continuous   : %s", continuous)
     log.info("Human mode   : %s", CFG.HUMAN_MODE)
     log.info("Proxy        : %s", "enabled" if CFG.PROXY_ENABLED else "disabled")
     log.info("Output dir   : %s", CFG.OUTPUT_DIR)
+    if CFG.USE_AUTH_API and CFG.SCRAPE_FROM_YEAR:
+        log.info("From year    : %d", CFG.SCRAPE_FROM_YEAR)
     log.info("─" * 56)
-
-    try:
-        from playwright.sync_api import sync_playwright
-    except ImportError:
-        log.error(
-            "Playwright is not installed. Run:\n"
-            "  pip install playwright && playwright install chromium"
-        )
-        sys.exit(1)
 
     conn = init_db(DB_PATH)
 
@@ -361,6 +446,59 @@ def main() -> None:
         signal.signal(signal.SIGBREAK, _signal_handler)
     except AttributeError:
         pass
+
+    # ── AUTH API MODE ─────────────────────────────────────────────────────────
+    if CFG.USE_AUTH_API:
+        sess = ensure_session(CFG)
+        try:
+            cycle = 0
+            while True:
+                cycle += 1
+                log.info("═══ Scrape cycle %d (Auth API) ═══", cycle)
+                for idx, account in enumerate(accounts):
+                    if stop_flag:
+                        break
+                    log.info("── Processing @%s ──", account)
+                    try:
+                        process_account_api(sess, account, conn, CFG)
+                    except RateLimitError as exc:
+                        log.warning(
+                            "Rate-limited on @%s — cooling down for %ds before continuing…",
+                            account, CFG.RATE_LIMIT_COOLDOWN,
+                        )
+                        log_block(ROOT_DIR, account, f"RateLimitError: {exc}")
+                        _sleep_interruptible(CFG.RATE_LIMIT_COOLDOWN)
+                    except Exception as exc:
+                        log.error("Error scraping @%s: %s", account, exc, exc_info=True)
+                        log_block(ROOT_DIR, account, f"Exception: {exc}")
+                    # Polite inter-account delay (skip after last account)
+                    if not stop_flag and idx < len(accounts) - 1:
+                        delay = random.uniform(CFG.ACCOUNT_DELAY_MIN, CFG.ACCOUNT_DELAY_MAX)
+                        log.info("Waiting %.0fs before next account…", delay)
+                        _sleep_interruptible(delay)
+                if not continuous or stop_flag:
+                    break
+                poll = CFG.POLL_INTERVAL + random.uniform(-5, 10)
+                log.info("Waiting %.0f s before next cycle…", poll)
+                deadline = time.time() + poll
+                while time.time() < deadline:
+                    if stop_flag:
+                        break
+                    time.sleep(1)
+        finally:
+            conn.close()
+        log.info("Done.")
+        return
+
+    # ── GUEST DOM MODE (original, untouched) ──────────────────────────────────
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        log.error(
+            "Playwright is not installed. Run:\n"
+            "  pip install playwright && playwright install chromium"
+        )
+        sys.exit(1)
 
     with sync_playwright() as pw:
         browser, context, page = create_browser_context(pw, CFG)

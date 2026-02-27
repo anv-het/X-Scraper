@@ -11,7 +11,9 @@ This module owns:
 
 from __future__ import annotations
 
+import html
 import random
+import re
 import sqlite3
 import time
 from datetime import datetime, timezone, timedelta
@@ -23,6 +25,35 @@ log = get_logger()
 
 # IST offset (UTC+5:30)
 IST = timezone(timedelta(hours=5, minutes=30))
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Text cleaning
+# ──────────────────────────────────────────────────────────────────────────────
+
+def _clean_text(text: str) -> str:
+    """
+    Normalize tweet text:
+    - Decode residual HTML entities (e.g. &amp; → &, &lt; → <)
+    - Strip invisible Unicode bidirectional/format control characters
+      (Twitter embeds U+2068/U+2069 around names which garble the text)
+    - Normalize line endings and collapse excess blank lines
+    - Strip leading/trailing whitespace
+    """
+    if not text:
+        return text
+    # Decode any residual HTML entities
+    text = html.unescape(text)
+    # Remove Unicode directional/format control characters
+    # Targets: zero-width spaces, LTR/RTL marks, bidi isolates, etc.
+    text = re.sub(r'[\u200b-\u200d\u200e\u200f\u202a-\u202f\u2060-\u206f\ufeff]', '', text)
+    # Normalize line endings
+    text = text.replace('\r\n', '\n').replace('\r', '\n')
+    # Collapse 3+ consecutive newlines to at most two
+    text = re.sub(r'\n{3,}', '\n\n', text)
+    # Collapse multiple spaces/tabs on the same line to one space
+    text = re.sub(r'[ \t]{2,}', ' ', text)
+    return text.strip()
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -134,12 +165,32 @@ def human_scroll_distance() -> int:
 def extract_tweets_from_page(page) -> list[dict]:
     """Pull tweet data from the currently rendered DOM."""
     return page.evaluate(r"""() => {
+        // Walk a tweetText node and collect visible text + emoji alt chars
+        function getTweetText(root) {
+            if (!root) return '';
+            let out = '';
+            const walk = (node) => {
+                if (node.nodeType === 3) {          // TEXT_NODE
+                    out += node.nodeValue;
+                } else if (node.nodeType === 1) {   // ELEMENT_NODE
+                    if (node.tagName === 'IMG') {
+                        // Twitter renders emoji as <img alt="🔥">
+                        out += node.getAttribute('alt') || '';
+                    } else {
+                        for (const child of node.childNodes) walk(child);
+                    }
+                }
+            };
+            for (const child of root.childNodes) walk(child);
+            return out.trim();
+        }
+
         const articles = document.querySelectorAll('article[data-testid="tweet"]');
         const results = [];
         for (const article of articles) {
             try {
                 const textEl = article.querySelector('[data-testid="tweetText"]');
-                const text = textEl ? textEl.innerText.trim() : '';
+                const text = getTweetText(textEl);
 
                 const timeEl = article.querySelector('time');
                 const timestamp = timeEl ? timeEl.getAttribute('datetime') : '';
@@ -316,7 +367,7 @@ def _format_tweet(raw: dict) -> dict:
     """
     ist = _utc_to_ist(raw.get("timestamp", ""))
     return {
-        "text": raw.get("text", ""),
+        "text": _clean_text(raw.get("text", "")),
         "date": ist["date"],
         "time": ist["time"],
         "displayTime": raw.get("displayTime", ""),
@@ -331,11 +382,16 @@ def scrape_account(
     conn: sqlite3.Connection,
     scraped_urls: set[str],
     cfg,
+    on_batch=None,
 ) -> list[dict]:
     """
     Scroll the profile timeline and collect new tweets.
     Skips any tweet whose URL is already in the SQLite dedup table.
     Returns a list of formatted tweet dicts.
+
+    If *on_batch* is provided it is called with the running ``new_tweets``
+    list after every scroll that yields new tweets, so the caller can
+    flush to disk incrementally.
     """
     new_tweets: list[dict] = []
     consecutive_empty = 0
@@ -359,6 +415,8 @@ def scrape_account(
 
             if max_tw and len(new_tweets) >= max_tw:
                 log.info("Hit MAX_TWEETS (%d) — stopping.", max_tw)
+                if on_batch:
+                    on_batch(new_tweets)
                 return new_tweets
 
         if added == 0:
@@ -369,6 +427,9 @@ def scrape_account(
                 "Scroll #%d: +%d tweets (total new: %d)",
                 scroll_count, added, len(new_tweets),
             )
+            # Incremental save — flush to disk after every scroll with new tweets
+            if on_batch:
+                on_batch(new_tweets)
 
         if consecutive_empty >= cfg.MAX_CONSECUTIVE_EMPTY:
             log.info(

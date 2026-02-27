@@ -1,0 +1,25 @@
+{
+  "bearer": "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA",
+  "csrf": "7f203f4dbb8b0bc952635363aec3c35e2fa2db756f6d503a5f301975fd63de1e8863bed91355575c6f2798a14207508c115ebe170e526453138975514607b022db57f5028146968f34a42416615b5c2d",
+  "auth_token": "babeaa1561df5527ae9170ccb0db9dfe6dd8befb",
+  "cookies": {
+    "guest_id_marketing": "v1%3A177199989151630609",
+    "guest_id_ads": "v1%3A177199989151630609",
+    "guest_id": "v1%3A177199989151630609",
+    "__cf_bm": "1NOzS_xhnaWp3YoyJgBcW_k477nSplkOzM2EgWHzWFY-1771999891.3595731-1.0.1.1-9GWLMkUft0o8W3k5u79X43TzDuALm7yZf4gAym6flwevCzec3urYrLuQ4rPSPdGHC_p3TCAhV5sNjKFrfx39k3nM56ebWYeowHgJve9TYyut.gTZ0uWN1V7K7ErI.eGh",
+    "personalization_id": "\"v1_3sPJnmjNuo0i9y+i3AwQcw==\"",
+    "gt": "2026540543547945229",
+    "__cuid": "e0c9d2bc464a45f0b390fb8a63f398be",
+    "g_state": "{\"i_l\":0,\"i_ll\":1771999923522,\"i_b\":\"lOeAnWNFzU0WHx+zIumL3bn4L3sa6rxsPA4eiGZn6HM\",\"i_e\":{\"enable_itp_optimization\":13}}",
+    "kdt": "jqbTvPmtaTZTSsMhX3oAAMY8yOGuzVMtcLOrfHhl",
+    "auth_token": "babeaa1561df5527ae9170ccb0db9dfe6dd8befb",
+    "ct0": "7f203f4dbb8b0bc952635363aec3c35e2fa2db756f6d503a5f301975fd63de1e8863bed91355575c6f2798a14207508c115ebe170e526453138975514607b022db57f5028146968f34a42416615b5c2d",
+    "att": "1-ZNEZHJRDwKHft9TyIvwBLkAz4iWcZ868MzOCn2PV",
+    "lang": "en",
+    "twid": "u%3D2021885011553820672"
+  },
+  "query_ids": {
+    "UserByScreenName": "DYkHHnsQHOuIl0gUzU5Fjg",
+    "UserTweets": "rO1eqEVXEJOZkbKmVFg5IQ"
+  }
+}
