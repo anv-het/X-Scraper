@@ -1,5 +1,7 @@
 """
-X (Twitter) Scraper — all Playwright-based scraping logic.
+scrapers/dom_scraper.py
+=======================
+Playwright-based DOM scraper for guest mode (no login required).
 
 This module owns:
   - Browser / context creation (with optional proxy)
@@ -11,79 +13,18 @@ This module owns:
 
 from __future__ import annotations
 
-import html
 import random
-import re
 import sqlite3
 import time
-from datetime import datetime, timezone, timedelta
 
-from logger import get_logger, log_block
-from dedup import mark_url_scraped
+from config.settings import ROOT_DIR
+from utils.logger import get_logger, log_block
+from utils.text import clean_text, utc_to_ist, ist_now_str
+from db.sqlite_store import mark_url_scraped
 
 log = get_logger()
 
-# IST offset (UTC+5:30)
-IST = timezone(timedelta(hours=5, minutes=30))
-
-
-# ──────────────────────────────────────────────────────────────────────────────
-# Text cleaning
-# ──────────────────────────────────────────────────────────────────────────────
-
-def _clean_text(text: str) -> str:
-    """
-    Normalize tweet text:
-    - Decode residual HTML entities (e.g. &amp; → &, &lt; → <)
-    - Strip invisible Unicode bidirectional/format control characters
-      (Twitter embeds U+2068/U+2069 around names which garble the text)
-    - Normalize line endings and collapse excess blank lines
-    - Strip leading/trailing whitespace
-    """
-    if not text:
-        return text
-    # Decode any residual HTML entities
-    text = html.unescape(text)
-    # Remove Unicode directional/format control characters
-    # Targets: zero-width spaces, LTR/RTL marks, bidi isolates, etc.
-    text = re.sub(r'[\u200b-\u200d\u200e\u200f\u202a-\u202f\u2060-\u206f\ufeff]', '', text)
-    # Normalize line endings
-    text = text.replace('\r\n', '\n').replace('\r', '\n')
-    # Collapse 3+ consecutive newlines to at most two
-    text = re.sub(r'\n{3,}', '\n\n', text)
-    # Collapse multiple spaces/tabs on the same line to one space
-    text = re.sub(r'[ \t]{2,}', ' ', text)
-    return text.strip()
-
-
-# ──────────────────────────────────────────────────────────────────────────────
-# Time helpers
-# ──────────────────────────────────────────────────────────────────────────────
-
-def _now_ist() -> datetime:
-    return datetime.now(IST)
-
-
-def _utc_to_ist(utc_str: str) -> dict:
-    """
-    Convert a UTC ISO-8601 timestamp to IST date & time strings.
-    Returns ``{"date": "24-Feb-2026", "time": "10:24:35 AM IST"}``.
-    """
-    if not utc_str:
-        return {"date": "", "time": ""}
-    try:
-        dt = datetime.fromisoformat(utc_str.replace("Z", "+00:00")).astimezone(IST)
-        return {
-            "date": dt.strftime("%d-%b-%Y"),
-            "time": dt.strftime("%I:%M:%S %p IST"),
-        }
-    except Exception:
-        return {"date": "", "time": ""}
-
-
-def _ist_now_str() -> str:
-    """Return current IST as ``'24-Feb-2026 10:24:35 AM IST'``."""
-    return _now_ist().strftime("%d-%b-%Y %I:%M:%S %p IST")
+LOGS_DIR = ROOT_DIR / "logs"
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -165,16 +106,14 @@ def human_scroll_distance() -> int:
 def extract_tweets_from_page(page) -> list[dict]:
     """Pull tweet data from the currently rendered DOM."""
     return page.evaluate(r"""() => {
-        // Walk a tweetText node and collect visible text + emoji alt chars
         function getTweetText(root) {
             if (!root) return '';
             let out = '';
             const walk = (node) => {
-                if (node.nodeType === 3) {          // TEXT_NODE
+                if (node.nodeType === 3) {
                     out += node.nodeValue;
-                } else if (node.nodeType === 1) {   // ELEMENT_NODE
+                } else if (node.nodeType === 1) {
                     if (node.tagName === 'IMG') {
-                        // Twitter renders emoji as <img alt="🔥">
                         out += node.getAttribute('alt') || '';
                     } else {
                         for (const child of node.childNodes) walk(child);
@@ -259,10 +198,10 @@ def handle_login_wall(page, cfg) -> None:
         pass
 
 
-def detect_block(page, account: str, root_dir) -> bool:
+def detect_block(page, account: str) -> bool:
     """
     Detect whether X/Twitter has blocked / rate-limited us.
-    Logs to blocked.log (creates the file lazily) and returns True if blocked.
+    Logs to blocked.log and returns True if blocked.
     """
     try:
         error_el = page.query_selector(
@@ -280,17 +219,17 @@ def detect_block(page, account: str, root_dir) -> bool:
                 "account suspended",
                 "temporarily restricted",
             )):
-                log_block(root_dir, account, text[:200])
+                log_block(LOGS_DIR, account, text[:200])
                 return True
 
         body_text = page.evaluate("() => document.body?.innerText?.trim() || ''")
         if not body_text:
-            log_block(root_dir, account, "Blank page / no content returned")
+            log_block(LOGS_DIR, account, "Blank page / no content returned")
             return True
 
         lower_body = body_text.lower()
         if "over capacity" in lower_body or "rate limit" in lower_body:
-            log_block(root_dir, account, body_text[:200])
+            log_block(LOGS_DIR, account, body_text[:200])
             return True
 
     except Exception as exc:
@@ -361,18 +300,15 @@ def create_browser_context(pw, cfg):
 # ──────────────────────────────────────────────────────────────────────────────
 
 def _format_tweet(raw: dict) -> dict:
-    """
-    Transform a raw DOM-extracted tweet dict into the final JSON shape
-    with IST date / time fields.
-    """
-    ist = _utc_to_ist(raw.get("timestamp", ""))
+    """Transform a raw DOM-extracted tweet dict into the final JSON shape."""
+    ist = utc_to_ist(raw.get("timestamp", ""))
     return {
-        "text": _clean_text(raw.get("text", "")),
+        "text": clean_text(raw.get("text", "")),
         "date": ist["date"],
         "time": ist["time"],
         "displayTime": raw.get("displayTime", ""),
         "tweetUrl": raw.get("tweetUrl", ""),
-        "scraped_at": _ist_now_str(),
+        "scraped_at": ist_now_str(),
     }
 
 
@@ -387,11 +323,6 @@ def scrape_account(
     """
     Scroll the profile timeline and collect new tweets.
     Skips any tweet whose URL is already in the SQLite dedup table.
-    Returns a list of formatted tweet dicts.
-
-    If *on_batch* is provided it is called with the running ``new_tweets``
-    list after every scroll that yields new tweets, so the caller can
-    flush to disk incrementally.
     """
     new_tweets: list[dict] = []
     consecutive_empty = 0
@@ -427,7 +358,6 @@ def scrape_account(
                 "Scroll #%d: +%d tweets (total new: %d)",
                 scroll_count, added, len(new_tweets),
             )
-            # Incremental save — flush to disk after every scroll with new tweets
             if on_batch:
                 on_batch(new_tweets)
 
@@ -488,6 +418,5 @@ def navigate_to_profile(page, account: str, cfg) -> bool:
         return True
     except Exception as exc:
         log.error("Failed to load @%s: %s", account, exc)
-        from pathlib import Path
-        log_block(Path(__file__).resolve().parent, account, f"Navigation failed: {exc}")
+        log_block(LOGS_DIR, account, f"Navigation failed: {exc}")
         return False

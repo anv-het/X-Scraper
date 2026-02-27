@@ -1,15 +1,18 @@
 """
+utils/logger.py
+===============
 Logger configuration for X Scraper.
 
 Sets up:
   - Console logging (always)
-  - X_log.log file handler (always)
-  - blocked.log file handler (created ONLY when a block is first detected)
+  - logs/X_log_YYYY-MM-DD.log file handler (daily rotating)
+  - logs/blocked.log file handler (created ONLY when a block is first detected)
 """
 
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from pathlib import Path
 
 LOG_FMT = "[%(asctime)s] %(levelname)-8s %(message)s"
@@ -18,14 +21,16 @@ DATE_FMT = "%Y-%m-%d %H:%M:%S"
 _blocked_handler_attached = False
 
 
-def setup_logging(log_level: str, root_dir: Path) -> None:
+def setup_logging(log_level: str, logs_dir: Path) -> None:
     """
     Initialise the root ``xscraper`` logger.
 
-    - Writes all messages to console + ``X_log.log``.
-    - ``blocked.log`` is NOT created here — only when :func:`log_block` is
-      called for the first time.
+    Args:
+        log_level: e.g. "INFO", "DEBUG"
+        logs_dir: directory where log files are written (``ROOT_DIR / "logs"``).
     """
+    logs_dir.mkdir(parents=True, exist_ok=True)
+
     level = getattr(logging, log_level.upper(), logging.INFO)
     logger = logging.getLogger("xscraper")
     logger.setLevel(level)
@@ -42,8 +47,9 @@ def setup_logging(log_level: str, root_dir: Path) -> None:
     console.setFormatter(formatter)
     logger.addHandler(console)
 
-    # File handler → X_log.log
-    log_file = root_dir / "X_log.log"
+    # File handler → logs/X_log_YYYY-MM-DD.log  (date-based)
+    today = datetime.now().strftime("%Y-%m-%d")
+    log_file = logs_dir / f"X_log_{today}.log"
     fh = logging.FileHandler(str(log_file), encoding="utf-8")
     fh.setLevel(level)
     fh.setFormatter(formatter)
@@ -55,12 +61,12 @@ def get_logger() -> logging.Logger:
     return logging.getLogger("xscraper")
 
 
-def log_block(root_dir: Path, account: str, reason: str) -> None:
+def log_block(logs_dir: Path, account: str, reason: str) -> None:
     """
     Log a block / rate-limit event.
 
-    The ``blocked.log`` file is created lazily — only when this function is
-    called for the first time, so the file never exists if X never blocks you.
+    The ``logs/blocked.log`` file is created lazily — only when this function
+    is called for the first time, so the file never exists if X never blocks you.
     """
     global _blocked_handler_attached
 
@@ -68,8 +74,9 @@ def log_block(root_dir: Path, account: str, reason: str) -> None:
 
     # Attach the file handler on first block event
     if not _blocked_handler_attached:
+        logs_dir.mkdir(parents=True, exist_ok=True)
         formatter = logging.Formatter(LOG_FMT, datefmt=DATE_FMT)
-        blocked_file = root_dir / "blocked.log"
+        blocked_file = logs_dir / "blocked.log"
         fh = logging.FileHandler(str(blocked_file), encoding="utf-8")
         fh.setLevel(logging.WARNING)
         fh.setFormatter(formatter)

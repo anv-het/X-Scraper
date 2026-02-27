@@ -19,7 +19,7 @@ All settings live in the `.env` file in the project root. Restart the scraper af
 | `X_USERNAME` | _(empty)_ | Your X login username / email |
 | `X_PASSWORD` | _(empty)_ | Your X login password |
 | `X_EMAIL` | _(empty)_ | Email used on X account (needed if X shows "unusual activity" challenge during login) |
-| `SESSION_FILE` | `session.json` | Where to save/load the auth session. Once saved, login is skipped on future runs. |
+| `SESSION_FILE` | `sessions/session.json` | Where to save/load the auth session (relative to project root). Once saved, login is skipped on future runs. |
 | `X_TEST_ACCOUNT` | `BBCWorld` | Account visited after login to capture the UserTweets GraphQL query ID |
 | `SCRAPE_FROM_YEAR` | `0` | Only keep tweets from this year onwards. `0` = fetch all available history. |
 
@@ -29,7 +29,7 @@ All settings live in the `.env` file in the project root. Restart the scraper af
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `OUTPUT_DIR` | `Output` | Folder where per-account files are saved (relative to project root) |
+| `OUTPUT_DIR` | `output` | Folder where per-account files are saved (relative to project root) |
 | `SAVE_JSON` | `true` | Save each account's tweets as `<account>_tweets.json` |
 | `SAVE_CSV` | `true` | Also save as `<account>_tweets.csv` |
 
@@ -128,9 +128,9 @@ When enabled, a random proxy is picked per account. If a proxy fails, the scrape
 |-----|---------|-------------|
 | `LOG_LEVEL` | `INFO` | Logging verbosity: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 
-Log files:
-- `X_log.log` — full run log (always created)
-- `blocked.log` — only created when X blocks or rate-limits a request
+Log files (all in `logs/` directory):
+- `logs/X_log.log` — full run log (always created)
+- `logs/blocked.log` — only created when X blocks or rate-limits a request
 
 ---
 
@@ -143,9 +143,10 @@ X_PASSWORD=your_password
 X_EMAIL=your@email.com
 SCRAPE_FROM_YEAR=2024
 
-OUTPUT_DIR=Output
+OUTPUT_DIR=output
 SAVE_JSON=true
 SAVE_CSV=true
+SESSION_FILE=sessions/session.json
 
 ACCOUNT_DELAY_MIN=10
 ACCOUNT_DELAY_MAX=25
@@ -165,8 +166,17 @@ SCROLL_PAUSE_MIN=2.0
 SCROLL_PAUSE_MAX=5.0
 MAX_CONSECUTIVE_EMPTY=12
 
-OUTPUT_DIR=Output
+OUTPUT_DIR=output
 SAVE_JSON=true
 SAVE_CSV=false
 LOG_LEVEL=INFO
 ```
+
+## Async Mode Settings (`main_async.py`)
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `ASYNC_MAX_CONCURRENCY` | `5` | Max concurrent requests across all workers |
+| `ASYNC_TWEET_COUNT` | `5` | Tweets per request (small = fast + safe) |
+| `ASYNC_MAX_POLL_PAGES` | `1` | Max API pages per account per poll cycle (1 for real-time, 3+ for catchup) |
+| `REDIS_URL` | `redis://localhost:6379/0` | Redis connection URL for since-ID tracking and fast dedup |

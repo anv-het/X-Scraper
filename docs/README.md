@@ -2,12 +2,13 @@
 
 A **Python-based tweet scraper** that collects tweets from a list of X (Twitter) accounts and saves them as JSON (and optionally CSV) files.
 
-It supports **two completely independent scraping modes**:
+It supports **three operating modes**:
 
-| Mode | How it works | Auth needed? | History depth |
-|------|-------------|--------------|--------------|
-| **Guest DOM** (default) | Launches a real Chrome browser via Playwright, scrolls the profile page, reads tweet DOM elements | No login required | ~2–3 days (what X shows to logged-out users) |
-| **Auth API** | Logs in once, saves session cookies, calls X's internal GraphQL endpoint directly (no browser per-run) | One-time login | Full history (years) |
+| Mode | Entry Point | How it works | Auth needed? | History depth |
+|------|------------|-------------|--------------|--------------|
+| **Guest DOM** (default) | `python main.py` | Launches Chrome via Playwright, scrolls profiles, reads DOM elements | No login required | ~2–3 days |
+| **Auth API** (sync) | `python main.py` | Logs in once, calls GraphQL endpoint directly (no browser per-run) | One-time login | Full history |
+| **Async Optimized** | `python main_async.py` | Concurrent aiohttp workers, Redis dedup, session pool, priority tiers | Pre-created session | Real-time polling |
 
 ---
 
@@ -15,7 +16,7 @@ It supports **two completely independent scraping modes**:
 
 ```bash
 # 1. Install dependencies
-pip install playwright requests
+pip install -r requirements.txt
 playwright install chromium
 
 # 2. Add accounts to accounts.csv (one per line under account_name header)
@@ -27,18 +28,25 @@ python main.py
 #    Set in .env: USE_AUTH_API=true, X_USERNAME=..., X_PASSWORD=...
 python main.py
 
-# 5. Scrape a single account
+# 5. Run async optimized mode (requires Redis)
+python main_async.py
+
+# 6. Scrape a single account
 python main.py --account_name BBCWorld
+python main_async.py --account BBCWorld --once
+
+# 7. Generate the HTML dashboard
+python -m dashboard.generate_summary
 ```
 
 ---
 
 ## Output
 
-Every account gets its own file in the `Output/` folder:
+Every account gets its own file in the `output/` folder:
 
 ```
-Output/
+output/
   BBCWorld_tweets.json
   BBCWorld_tweets.csv      ← if SAVE_CSV=true in .env
   POTUS_tweets.json
@@ -67,24 +75,40 @@ Output/
 
 ---
 
-## Project Files at a Glance
+## Project Structure
 
-| File | What it does |
-|------|-------------|
-| `main.py` | Entry point — CLI, config loading, orchestration loop |
-| `x_scraper.py` | Browser-based (Playwright) DOM scraper |
-| `auth_scraper.py` | Authenticated GraphQL API scraper (no browser) |
-| `dedup.py` | SQLite deduplication — never saves the same tweet twice |
-| `logger.py` | Logging setup — console + `X_log.log` + `blocked.log` |
-| `accounts.csv` | List of X handles to scrape |
-| `.env` | All configuration knobs |
-| `session.json` | Saved auth cookies (Auth API mode only) |
-| `scraper.db` | SQLite DB of all scraped tweet URLs |
+```
+X-Scraper/
+├── main.py               ← Sync entry point (Guest DOM + Auth API modes)
+├── main_async.py          ← Async entry point (Redis + session pool + tiers)
+├── config/settings.py     ← Centralised Config class, env helpers, ROOT_DIR
+├── scrapers/
+│   ├── dom_scraper.py     ← Playwright-based DOM scraper
+│   ├── auth_scraper.py    ← Authenticated GraphQL API scraper
+│   └── async_fetcher.py   ← Async aiohttp fetcher with DummyCookieJar
+├── core/
+│   ├── session_pool.py    ← Multi-session pool with health tracking
+│   └── scheduler.py       ← Priority tier definitions & classification
+├── db/
+│   ├── sqlite_store.py    ← SQLite dedup (never saves the same tweet twice)
+│   └── redis_store.py     ← Redis since-ID & seen-URL store
+├── utils/
+│   ├── logger.py          ← Logging (console + file + blocked.log)
+│   ├── text.py            ← Text cleaning, UTC→IST conversion
+│   └── output.py          ← JSON/CSV save/load helpers
+├── dashboard/
+│   ├── generate_summary.py ← Build HTML dashboard from tweet data
+│   └── summary.html       ← Auto-generated dashboard
+├── sessions/session.json  ← Saved auth cookies
+├── output/                ← Per-account tweet JSON/CSV files
+├── logs/                  ← X_log.log, blocked.log
+└── docs/                  ← Documentation
+```
 
 ---
 
 ## Docs Index
 
-- [architecture.md](architecture.md) — Full project structure, module-by-module flow
+- [architecture.md](architecture.md) — Full folder structure, module dependency map, execution flows
 - [api_internals.md](api_internals.md) — How the Auth API mode works, raw curl examples
-- [configuration.md](configuration.md) — Every `.env` setting explained
+- [configuration.md](configuration.md) — Every `.env` setting explained (including async mode)

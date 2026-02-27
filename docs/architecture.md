@@ -4,49 +4,108 @@
 
 ```
 X-Scraper/
-├── .env                  ← All config (mode, credentials, delays, proxies)
-├── accounts.csv          ← List of X handles to scrape
-├── main.py               ← Entry point & orchestrator
-├── x_scraper.py          ← Playwright DOM scraper (Guest mode)
-├── auth_scraper.py       ← Authenticated GraphQL API scraper
-├── dedup.py              ← SQLite dedup layer
-├── logger.py             ← Logging (console + file)
-├── session.json          ← Saved auth session (Auth API mode)
-├── scraper.db            ← SQLite DB — every scraped tweet URL
-├── X_log.log             ← Full run log
-├── blocked.log           ← Created only when X blocks/rate-limits
-├── docs/                 ← This documentation
-└── Output/
-    ├── BBCWorld_tweets.json
-    ├── BBCWorld_tweets.csv
-    └── ...
+├── .env                      ← All config (mode, credentials, delays, proxies)
+├── .gitignore
+├── accounts.csv              ← List of X handles to scrape
+├── main.py                   ← Sync entry point (Guest DOM + Auth API)
+├── main_async.py             ← Async entry point (Redis + session pool + tiers)
+├── requirements.txt          ← Python dependencies
+├── README.md
+│
+├── config/
+│   ├── __init__.py
+│   └── settings.py           ← Centralised Config class, env helpers, ROOT_DIR
+│
+├── scrapers/
+│   ├── __init__.py
+│   ├── dom_scraper.py        ← Playwright DOM scraper (Guest mode)
+│   ├── auth_scraper.py       ← Authenticated GraphQL API scraper
+│   └── async_fetcher.py      ← Async aiohttp fetcher (DummyCookieJar)
+│
+├── core/
+│   ├── __init__.py
+│   ├── session_pool.py       ← Multi-session pool with health tracking
+│   └── scheduler.py          ← Tier definitions & classification
+│
+├── db/
+│   ├── __init__.py
+│   ├── sqlite_store.py       ← SQLite dedup layer (init_db, mark_url_scraped)
+│   └── redis_store.py        ← Redis since-ID & seen-URL store
+│
+├── utils/
+│   ├── __init__.py
+│   ├── logger.py             ← Logging setup (console + file + blocked.log)
+│   ├── text.py               ← Text cleaning, UTC→IST conversion
+│   └── output.py             ← JSON/CSV save, load, path helpers
+│
+├── dashboard/
+│   ├── __init__.py
+│   ├── generate_summary.py   ← Build self-contained HTML dashboard
+│   └── summary.html          ← Generated dashboard (auto-refresh 30s)
+│
+├── sessions/
+│   └── session.json          ← Saved auth cookies (Auth API mode)
+│
+├── output/                   ← Per-account JSON/CSV tweet files
+│   ├── BBCWorld_tweets.json
+│   └── ...
+│
+├── logs/                     ← Runtime logs
+│   ├── X_log.log
+│   └── blocked.log
+│
+├── docs/                     ← Documentation
+│   ├── README.md
+│   ├── architecture.md
+│   ├── configuration.md
+│   └── api_internals.md
+│
+├── scraper.db                ← SQLite DB (all scraped tweet URLs)
+└── _old/                     ← Backup of pre-restructure files
 ```
 
 ---
 
 ## Module Dependency Map
 
+### Sync mode (`main.py`)
+
 ```
 main.py
-  ├── reads → accounts.csv
-  ├── reads → .env (via Config class)
-  ├── uses  → logger.py        (setup_logging, get_logger, log_block)
-  ├── uses  → dedup.py         (init_db, get_scraped_urls, mark_url_scraped)
+  ├── imports → config.settings     (CFG, ROOT_DIR, ACCOUNTS_CSV, DB_PATH, IST)
+  ├── imports → utils.logger        (setup_logging, get_logger, log_block)
+  ├── imports → utils.output        (output_path, load_existing_tweets, save_tweets)
+  ├── imports → db.sqlite_store     (init_db, get_scraped_urls)
+  ├── reads   → accounts.csv
   │
   ├── [GUEST DOM mode]
-  │     └── uses → x_scraper.py
-  │           ├── create_browser_context()  — launches Chrome via Playwright
-  │           ├── navigate_to_profile()     — goes to x.com/<account>
-  │           ├── scrape_account()          — scrolls + extracts tweets
-  │           │     └── calls → extract_tweets_from_page()  (JS injected into browser)
-  │           └── detect_block()            — detects rate limits / suspensions
+  │     └── imports → scrapers.dom_scraper
+  │           ├── create_browser_context()
+  │           ├── navigate_to_profile()
+  │           ├── scrape_account()
+  │           └── detect_block()
   │
   └── [AUTH API mode]
-        └── uses → auth_scraper.py
-              ├── ensure_session()          — login or load session.json
-              ├── _resolve_user_id()        — GET user ID from handle
-              ├── _fetch_page()             — POST GraphQL UserTweets
-              └── scrape_account_api()      — paginate all pages → tweet list
+        └── imports → scrapers.auth_scraper
+              ├── ensure_session()
+              ├── scrape_account_api()
+              └── RateLimitError
+```
+
+### Async mode (`main_async.py`)
+
+```
+main_async.py
+  ├── imports → config.settings     (ROOT_DIR, ACCOUNTS_CSV, IST, env helpers)
+  ├── imports → utils.logger        (setup_logging, get_logger)
+  ├── imports → utils.output        (output_path, load_existing_tweets, save_tweets)
+  ├── imports → core.session_pool   (SessionPool)
+  ├── imports → core.scheduler      (classify_tier, group_by_tier, TIER_*)
+  ├── imports → db.redis_store      (RedisStore)
+  ├── imports → db.sqlite_store     (init_db, mark_url_scraped, get_scraped_urls)
+  │
+  └── imports → scrapers.async_fetcher  (AsyncFetcher)
+        └── uses aiohttp with DummyCookieJar (prevents 403 auth corruption)
 ```
 
 ---
@@ -104,7 +163,7 @@ create_browser_context()
  │    │                                                          │   │
  │    └── stop when MAX_CONSECUTIVE_EMPTY scrolls with no new   ─┘   │
  │                                                                   │
- │  save_tweets() → Output/<account>_tweets.json + .csv              │
+ │  save_tweets() → output/<account>_tweets.json + .csv              │
  └───────────────────────────────────────────────────────────────────┘
      │
      ▼
@@ -120,7 +179,7 @@ python main.py   (with USE_AUTH_API=true in .env)
      │
      ▼
 ensure_session(cfg)
-  → if session.json exists → load cookies
+  → if session.json exists → load cookies (from sessions/)
   → else → Playwright login flow:
       page.goto("https://x.com/i/flow/login")
       type username → Enter → type password → Enter
@@ -161,7 +220,7 @@ ensure_session(cfg)
 
 ---
 
-## Deduplication Layer (`dedup.py`)
+## Deduplication Layer (`db/sqlite_store.py`)
 
 ```
 scraper.db
@@ -175,6 +234,16 @@ Flow:
   2. During scrape: check URL against in-memory set (fast O(1) lookup)
   3. On new tweet: mark_url_scraped() → INSERT OR IGNORE into DB + add to set
   4. Result: same tweet URL NEVER appears in output twice, even across restarts
+```
+
+### Redis Dedup (`db/redis_store.py`) — Async mode
+
+```
+Redis (192.168.102.233:6379/0)
+├── xscrape:last_id:<account>       ← highest tweet ID seen (for since-ID queries)
+├── xscrape:seen:<url_hash>         ← SET of seen URL hashes (concurrent-safe)
+├── xscrape:sticky:<account>        ← preferred session index for this account
+└── xscrape:last_checked:<account>  ← last poll timestamp
 ```
 
 ---
@@ -202,7 +271,7 @@ text,date,time,displayTime,tweetUrl,scraped_at
 
 ## Human-Like Behaviour (Anti-Detection)
 
-`x_scraper.py` has a full suite of randomised human simulation:
+`scrapers/dom_scraper.py` has a full suite of randomised human simulation:
 
 | Helper | What it does | Probability |
 |--------|-------------|-------------|

@@ -1,5 +1,27 @@
-Output
-.venv
-__pycache__
+# ── Data & runtime ──
+output/
+logs/
+sessions/
+*.db
+*.db-wal
+*.db-shm
+
+# ── Python ──
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# ── Logs ──
 *.log
+
+# ── Editor / OS ──
+.env
+.idea/
+.vscode/
+*.swp
+Thumbs.db
+
+# ── Old files (kept for reference during migration) ──
+_old/
 

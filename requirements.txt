@@ -1,0 +1,9 @@
+# ── Async Optimized X Scraper ──
+aiohttp>=3.9,<4
+aiolimiter>=1.1,<2
+redis>=5.0,<6
+hiredis>=2.0,<4
+
+# ── Existing dependencies (kept for guest DOM mode) ──
+requests>=2.31,<3
+playwright>=1.40,<2
