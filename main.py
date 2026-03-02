@@ -174,6 +174,24 @@ from x_scraper import (                             # noqa: E402
     scrape_account,
 )
 from logger import log_block                        # noqa: E402
+from generate_summary import generate_html           # noqa: E402
+
+# Throttled summary regeneration — at most once every N seconds so _on_batch
+# doesn't hammer the disk when pages arrive rapidly.
+_last_summary_gen: float = 0.0
+
+def regenerate_summary(force: bool = False, interval: float = 10.0) -> None:
+    """Regenerate summary.html, throttled to at most once per *interval* seconds.
+    Pass force=True to bypass the throttle (e.g. after an account finishes)."""
+    global _last_summary_gen
+    now = time.time()
+    if not force and (now - _last_summary_gen) < interval:
+        return
+    try:
+        generate_html()
+        _last_summary_gen = now
+    except Exception as exc:
+        log.warning("Failed to regenerate summary.html: %s", exc)
 
 # Auth API scraper (imported here so logger is already set up)
 if CFG.USE_AUTH_API:                                # noqa: E402
@@ -330,6 +348,7 @@ def process_account_api(sess: dict, account: str, conn, cfg) -> None:
     # Callback: merge new tweets with existing and flush to disk after every page
     def _on_batch(new_so_far: list[dict]) -> None:
         save_tweets(out_path, account, new_so_far + existing_tweets, cfg.SAVE_JSON, cfg.SAVE_CSV)
+        regenerate_summary()  # throttled — updates HTML as data arrives
 
     new_tweets = scrape_account_api(sess, account, conn, scraped_urls, cfg, on_batch=_on_batch)
 
@@ -341,6 +360,9 @@ def process_account_api(sess: dict, account: str, conn, cfg) -> None:
         log.info("@%s: no new tweets found.", account)
         if not out_path.exists():
             save_tweets(out_path, account, existing_tweets, cfg.SAVE_JSON, cfg.SAVE_CSV)
+
+    # Force-regenerate summary.html after every account completes
+    regenerate_summary(force=True)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -362,6 +384,7 @@ def process_account(page, account: str, conn, cfg) -> None:
     # Callback: merge new tweets with existing and flush to disk after every scroll
     def _on_batch(new_so_far: list[dict]) -> None:
         save_tweets(out_path, account, new_so_far + existing_tweets, cfg.SAVE_JSON, cfg.SAVE_CSV)
+        regenerate_summary()  # throttled — updates HTML as data arrives
 
     new_tweets = scrape_account(page, account, conn, scraped_urls, cfg, on_batch=_on_batch)
 
@@ -376,6 +399,9 @@ def process_account(page, account: str, conn, cfg) -> None:
         log.info("@%s: no new tweets found.", account)
         if not out_path.exists():
             save_tweets(out_path, account, existing_tweets, cfg.SAVE_JSON, cfg.SAVE_CSV)
+
+    # Force-regenerate summary.html after every account completes
+    regenerate_summary(force=True)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -431,6 +457,9 @@ def main() -> None:
     if CFG.USE_AUTH_API and CFG.SCRAPE_FROM_YEAR:
         log.info("From year    : %d", CFG.SCRAPE_FROM_YEAR)
     log.info("─" * 56)
+
+    # Generate summary.html at startup so the dashboard is immediately current
+    regenerate_summary(force=True)
 
     conn = init_db(DB_PATH)
 
