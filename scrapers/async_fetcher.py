@@ -28,6 +28,7 @@ from urllib.parse import quote
 import aiohttp
 
 from core.session_pool import SessionPool, SessionState
+from core.proxy_manager import ProxyManager
 from utils.text import clean_text, utc_twitter_to_ist, ist_now_str
 
 log = logging.getLogger("xscraper")
@@ -100,11 +101,13 @@ class AsyncFetcher:
         pool: SessionPool,
         http_timeout: int = 20,
         tweet_count: int = 5,
+        proxy_manager: ProxyManager | None = None,
     ):
         self.pool = pool
         self.timeout = aiohttp.ClientTimeout(total=http_timeout)
         self.tweet_count = tweet_count
         self._http: aiohttp.ClientSession | None = None
+        self.proxy_mgr = proxy_manager
 
     async def __aenter__(self):
         # IMPORTANT: DummyCookieJar prevents aiohttp from storing/sending
@@ -120,6 +123,56 @@ class AsyncFetcher:
     async def __aexit__(self, *exc):
         if self._http:
             await self._http.close()
+
+    # ── HTTP helper: proxy → direct fallback ──────────────────────────────
+
+    async def _do_get(self, url: str, session: SessionState):
+        """
+        GET *url* using *session*.
+
+        Proxy strategy (via ProxyManager):
+          1.  Ask ProxyManager for the best available proxy.
+          2.  If a proxy is returned → try through proxy.
+          3.  If the proxy fails (TCP/connect error) → report failure to
+              ProxyManager (auto-bans after threshold) and retry direct.
+          4.  If ProxyManager returns None (disabled / all banned) → go direct.
+
+        Result: scraping NEVER stops. Banned proxies auto-recover after cooldown.
+        """
+        proxy = None
+        if self.proxy_mgr:
+            proxy = self.proxy_mgr.get_proxy()
+
+        if proxy:
+            t0 = time.time()
+            try:
+                resp = await self._http.get(url, headers=session.headers(), proxy=proxy)
+                # Success — report to proxy manager
+                latency = time.time() - t0
+                self.proxy_mgr.report_success(proxy, latency)
+                return resp
+            except (aiohttp.ClientHttpProxyError,) as exc:
+                # Proxy explicitly rejected (e.g. 403 Forbidden from Bright Data)
+                self.proxy_mgr.report_ban(proxy, f"{type(exc).__name__}: {exc}")
+                log.warning(
+                    "[proxy] %s REJECTED request — banned.  Falling back to direct.",
+                    proxy.split("@")[-1] if "@" in proxy else proxy,
+                )
+            except (aiohttp.ClientProxyConnectionError,
+                    aiohttp.ClientConnectorError,
+                    aiohttp.ClientOSError,
+                    OSError) as exc:
+                # Proxy TCP-level failure
+                self.proxy_mgr.report_failure(proxy, f"{type(exc).__name__}")
+                log.warning(
+                    "[proxy] %s FAILED (%s) — trying direct.",
+                    proxy.split("@")[-1] if "@" in proxy else proxy,
+                    type(exc).__name__,
+                )
+            # Fall through to direct attempt below
+
+        # Direct (no proxy)
+        return await self._http.get(url, headers=session.headers())
 
     # ── Resolve user ID ───────────────────────────────────────────────────
 
@@ -143,8 +196,7 @@ class AsyncFetcher:
         for attempt in range(2):
             await self._respect_rate_limit(session)
             try:
-                proxy = session.proxy if session.proxy else None
-                async with self._http.get(url, headers=session.headers(), proxy=proxy) as resp:
+                async with await self._do_get(url, session) as resp:
                     session.update_rate_headers(dict(resp.headers))
 
                     if resp.status == 200:
@@ -287,8 +339,7 @@ class AsyncFetcher:
 
         for attempt in range(2):
             try:
-                proxy = session.proxy if session.proxy else None
-                async with self._http.get(url, headers=session.headers(), proxy=proxy) as resp:
+                async with await self._do_get(url, session) as resp:
                     session.update_rate_headers(dict(resp.headers))
 
                     if resp.status == 200:

@@ -46,19 +46,23 @@ def _parse_interval_env(key: str, default: tuple[int, int]) -> tuple[int, int]:
 
 # ── Defaults (used when .env keys are missing) ───────────────────────────────
 
+# Tier 1 — Government decision-makers (heads of state, cabinet, intelligence)
 _DEFAULT_TIER_1: set[str] = {
-    "POTUS", "realDonaldTrump", "VP",
-    "Reuters", "BBCWorld",
-    "ReutersPolitics", "ReutersAsia",
-    "SecRubio", "PeteHegseth",
+    "POTUS", "VP", "realDonaldTrump",
+    "SecRubio", "PeteHegseth", "AGPamBondi",
+    "SecScottBessent", "howardlutnick",
+    "DNIGabbard", "TulsiGabbard",
+    "CIADirector", "DCIARatcliffe",
+    "SecWar",
 }
 
+# Tier 2 — Major news wires + financial institutions
 _DEFAULT_TIER_2: set[str] = {
+    "Reuters", "BBCWorld", "BBCNews", "BBCBreaking",
+    "Channel4News", "ABC",
+    "ReutersPolitics", "ReutersAsia",
+    "bpolitics", "business", "markets", "economics",
     "jpmorgan", "GoldmanSachs", "BlackRock", "BankofAmerica",
-    "business", "markets", "economics", "bpolitics",
-    "SecWar", "DeptofWar", "AGPamBondi",
-    "SecScottBessent", "DNIGabbard", "TulsiGabbard",
-    "CIADirector", "DCIARatcliffe",
 }
 
 

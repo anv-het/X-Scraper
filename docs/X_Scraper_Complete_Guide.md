@@ -270,37 +270,51 @@ This naturally avoids sessions that are nearly rate-limited or error-prone, and 
 
 ### How tiers work
 
-All 42 target accounts are classified into 3 priority tiers. Each tier runs as an **independent asyncio task** with its own polling interval.
+All 42 target accounts are classified into 3 priority tiers **by role**. Each tier runs as an **independent asyncio task** with its own polling interval.
+
+| Tier | Role | Interval | Why |
+|------|------|----------|-----|
+| **TIER 1 — HIGH** | Government decision-makers | 10-15s | A single tweet from POTUS or the Secretary of State can move markets, shift policy, or trigger international response. Must be captured within seconds. |
+| **TIER 2 — MEDIUM** | Major news wires & finance | 20-30s | Reuters / BBC / Bloomberg report on TIER 1 actors; banks like JPMorgan signal market direction. Important but 20-30s delay is acceptable. |
+| **TIER 3 — LOW** | Support / regional / advisory | 45-60s | Government sub-departments, ambassadors, advisors, regional sources. Valuable for context but rarely time-critical. |
 
 ```
-                    ┌──────────────────────────────────┐
-                    │         TIER 1 — HIGH             │
-                    │  Interval: 10-15 seconds          │
-                    │  13 accounts (heads of state,     │
-                    │  key agencies, POTUS, VP)          │
-                    │                                    │
-                    │  Poll cycle: shuffle → fetch all   │
-                    │  → wait 10-15s → repeat            │
-                    └──────────────────────────────────┘
+                    ┌──────────────────────────────────────────┐
+                    │  TIER 1 — HIGH (Government Leaders)       │
+                    │  Interval: 10-15 seconds                  │
+                    │  13 accounts                              │
+                    │                                           │
+                    │  POTUS          VP          realDonaldTrump│
+                    │  SecRubio       PeteHegseth AGPamBondi     │
+                    │  SecScottBessent howardlutnick SecWar      │
+                    │  DNIGabbard     TulsiGabbard              │
+                    │  CIADirector    DCIARatcliffe             │
+                    └──────────────────────────────────────────┘
                                     │
-                    ┌──────────────────────────────────┐
-                    │        TIER 2 — MEDIUM             │
-                    │  Interval: 20-30 seconds           │
-                    │  16 accounts (news agencies,       │
-                    │  financial institutions)            │
-                    │                                    │
-                    │  Poll cycle: shuffle → fetch all   │
-                    │  → wait 20-30s → repeat            │
-                    └──────────────────────────────────┘
+                    ┌──────────────────────────────────────────┐
+                    │  TIER 2 — MEDIUM (News & Finance)         │
+                    │  Interval: 20-30 seconds                  │
+                    │  16 accounts                              │
+                    │                                           │
+                    │  Reuters       BBCWorld     BBCNews       │
+                    │  BBCBreaking   Channel4News ABC           │
+                    │  ReutersPolitics ReutersAsia              │
+                    │  bpolitics     business     markets       │
+                    │  economics     jpmorgan     GoldmanSachs  │
+                    │  BlackRock     BankofAmerica              │
+                    └──────────────────────────────────────────┘
                                     │
-                    ┌──────────────────────────────────┐
-                    │         TIER 3 — LOW              │
-                    │  Interval: 45-60 seconds          │
-                    │  13 accounts (everything else)    │
-                    │                                    │
-                    │  Poll cycle: shuffle → fetch all  │
-                    │  → wait 45-60s → repeat           │
-                    └──────────────────────────────────┘
+                    ┌──────────────────────────────────────────┐
+                    │  TIER 3 — LOW (Support & Regional)        │
+                    │  Interval: 45-60 seconds                  │
+                    │  13 accounts                              │
+                    │                                           │
+                    │  DeptofWar     CommerceGov  USAmbIndia    │
+                    │  SergioGor     AshwiniVaishnaw            │
+                    │  mkratsios47   WHOSTP47     jacobhelberg  │
+                    │  SteveDaines   REDBOXINDIA  ZeeBusiness   │
+                    │  moneycontrolcom csresearch               │
+                    └──────────────────────────────────────────┘
 ```
 
 ### Tier assignment (from `.env`)
@@ -308,9 +322,16 @@ All 42 target accounts are classified into 3 priority tiers. Each tier runs as a
 Tiers are configured in `.env` as comma-separated lists:
 
 ```env
-TIER_1_HIGH=POTUS,VP,realDonaldTrump,SecRubio,PeteHegseth,AGPamBondi,howardlutnick,SecScottBessent,DNIGabbard,TulsiGabbard,CIADirector,DCIARatcliffe,SecWar
+# TIER 1: Government Leaders — heads of state, cabinet, intelligence chiefs
+TIER_1_HIGH=POTUS,VP,realDonaldTrump,SecRubio,PeteHegseth,AGPamBondi,SecScottBessent,DNIGabbard,TulsiGabbard,CIADirector,DCIARatcliffe,SecWar,howardlutnick
 
-TIER_2_MEDIUM=Reuters,BBCWorld,bpolitics,business,economics,markets,ReutersAsia,ReutersPolitics,GoldmanSachs,jpmorgan,BlackRock,BankofAmerica,moneycontrolcom,ZeeBusiness,AshwiniVaishnaw,REDBOXINDIA
+# TIER 2: News & Finance — wire services, networks, banks
+TIER_2_MEDIUM=Reuters,BBCWorld,BBCNews,BBCBreaking,Channel4News,ABC,ReutersPolitics,ReutersAsia,bpolitics,business,markets,economics,jpmorgan,GoldmanSachs,BlackRock,BankofAmerica
+
+# TIER 3: Everything NOT listed above → auto-assigned LOW
+# DeptofWar, CommerceGov, USAmbIndia, SergioGor, AshwiniVaishnaw,
+# mkratsios47, WHOSTP47, jacobhelberg, SteveDaines, REDBOXINDIA,
+# ZeeBusiness, moneycontrolcom, csresearch
 
 TIER_1_INTERVAL=10,15
 TIER_2_INTERVAL=20,30
@@ -765,8 +786,13 @@ ACCOUNTS=POTUS,VP,realDonaldTrump,SecRubio,PeteHegseth,...(42 total)
 ### Tier configuration
 
 ```env
-TIER_1_HIGH=POTUS,VP,realDonaldTrump,SecRubio,PeteHegseth,...
-TIER_2_MEDIUM=Reuters,BBCWorld,bpolitics,business,...
+# TIER 1: Government Leaders (13 accounts)
+TIER_1_HIGH=POTUS,VP,realDonaldTrump,SecRubio,PeteHegseth,AGPamBondi,SecScottBessent,DNIGabbard,TulsiGabbard,CIADirector,DCIARatcliffe,SecWar,howardlutnick
+
+# TIER 2: News & Finance (16 accounts)
+TIER_2_MEDIUM=Reuters,BBCWorld,BBCNews,BBCBreaking,Channel4News,ABC,ReutersPolitics,ReutersAsia,bpolitics,business,markets,economics,jpmorgan,GoldmanSachs,BlackRock,BankofAmerica
+
+# TIER 3: auto-assigned (13 accounts — everything not in TIER 1/2)
 TIER_1_INTERVAL=10,15
 TIER_2_INTERVAL=20,30
 TIER_3_INTERVAL=45,60

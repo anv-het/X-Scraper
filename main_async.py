@@ -48,6 +48,7 @@ from core.scheduler import (
     classify_tier, group_by_tier,
     TIER_INTERVALS, TIER_LABELS,
 )
+from core.proxy_manager import ProxyManager
 from db.redis_store import RedisStore
 from db.sqlite_store import init_db, mark_url_scraped, get_scraped_urls
 from config.accounts_auth import load_all_x_credentials
@@ -61,9 +62,6 @@ OUTPUT_DIR        = env("OUTPUT_DIR", "output")
 SAVE_JSON         = env_bool("SAVE_JSON", True)
 SAVE_CSV          = env_bool("SAVE_CSV", False)
 LOG_LEVEL         = env("LOG_LEVEL", "INFO")
-
-PROXY_ENABLED     = env_bool("PROXY_ENABLED", False)
-PROXIES           = [p.strip() for p in env("PROXIES", "").split(",") if p.strip()]
 
 # ── Logger ────────────────────────────────────────────────────────────────────
 LOGS_DIR = ROOT_DIR / "logs"
@@ -336,8 +334,13 @@ async def async_main(args) -> None:
     log.info("Concurrency  : %d workers", MAX_CONCURRENCY)
     log.info("Fetch count  : %d tweets/request", TWEET_FETCH_COUNT)
     log.info("Redis        : %s", REDIS_URL)
-    log.info("Proxy        : %s (%d proxies)", "enabled" if PROXY_ENABLED else "disabled", len(PROXIES))
     log.info("Mode         : %s", "single pass" if args.once else "continuous 24/7 polling")
+
+    # ── Init Proxy Manager ────────────────────────────────────────────────
+    proxy_mgr = ProxyManager.from_env()
+    log.info("Proxy        : %s (%d proxies, %d available)",
+             "ENABLED" if proxy_mgr.enabled else "DISABLED",
+             proxy_mgr.total_count, proxy_mgr.available_count)
 
     # Show X auth accounts
     x_creds = load_all_x_credentials()
@@ -349,7 +352,8 @@ async def async_main(args) -> None:
     pool = SessionPool()
 
     sessions_dir = ROOT_DIR / "sessions"
-    sessions_loaded = pool.load_from_directory(sessions_dir, PROXIES if PROXY_ENABLED else None)
+    # No longer assign proxies to sessions — ProxyManager handles all proxy logic
+    sessions_loaded = pool.load_from_directory(sessions_dir, proxies=None)
 
     if sessions_loaded == 0:
         # Fall back to single session.json in sessions/
@@ -357,8 +361,7 @@ async def async_main(args) -> None:
         if not session_file.exists():
             # Also try root for backward compatibility
             session_file = ROOT_DIR / "session.json"
-        proxy = random.choice(PROXIES) if PROXY_ENABLED and PROXIES else None
-        if not pool.load_single_session(session_file, proxy):
+        if not pool.load_single_session(session_file, proxy=None):
             log.error(
                 "No session files found! Run main.py with USE_AUTH_API=true "
                 "first to create session.json via browser login."
@@ -367,6 +370,20 @@ async def async_main(args) -> None:
 
     log.info("Session pool: %d session(s) loaded", pool.session_count)
     log.info(pool.status_summary())
+
+    # ── Proxy health check (non-blocking, best-effort) ────────────────────
+    if proxy_mgr.enabled and proxy_mgr.total_count > 0:
+        log.info("Running proxy health check …")
+        alive, dead = await proxy_mgr.health_check("https://httpbin.org/ip")
+        if dead > 0:
+            log.warning(
+                "Proxy health check: %d alive, %d banned (banned → auto-recover after cooldown, "
+                "meanwhile direct fallback active)",
+                alive, dead,
+            )
+        else:
+            log.info("Proxy health check: all %d proxies healthy", alive)
+        log.info("\n%s", proxy_mgr.status_summary())
 
     # ── Init Redis ────────────────────────────────────────────────────────
     try:
@@ -411,7 +428,7 @@ async def async_main(args) -> None:
             pass
 
     # ── Run ───────────────────────────────────────────────────────────────
-    async with AsyncFetcher(pool, tweet_count=TWEET_FETCH_COUNT) as fetcher:
+    async with AsyncFetcher(pool, tweet_count=TWEET_FETCH_COUNT, proxy_manager=proxy_mgr) as fetcher:
         if args.once:
             await run_once(all_accounts, fetcher, rstore, sqlite_conn, semaphore)
         else:
