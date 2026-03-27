@@ -7,3 +7,7 @@ hiredis>=2.0,<4
 # ── Existing dependencies (kept for guest DOM mode) ──
 requests>=2.31,<3
 playwright>=1.40,<2
+
+# ── Tweet Ranking & Dense Embeddings ──
+sentence-transformers>=2.2,<3
+torch>=2.0,<3

@@ -27,6 +27,7 @@ except ImportError:
 
 ACCOUNTS_FILE = ROOT_DIR / "accounts.csv"
 OUTPUT_DIR = ROOT_DIR / "output"
+RANKED_FILE = ROOT_DIR / "ranked.json"
 SUMMARY_FILE = ROOT_DIR / "dashboard" / "summary.html"
 
 
@@ -45,6 +46,28 @@ def get_avatar_color(account_name):
     hue = hash_int % 360
     return f"hsl({hue}, 70%, 55%)"
 
+def load_ranked_data():
+    """Load ranking data from ranked.json if available."""
+    rankings = {}
+    ranking_enabled = False
+
+    if RANKED_FILE.exists():
+        try:
+            with open(RANKED_FILE, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+                ranking_enabled = True
+                for tweet in data.get('tweets', []):
+                    url = tweet.get('tweetUrl', '')
+                    if url:
+                        rankings[url] = {
+                            'top_score': tweet.get('top_score', 0),
+                            'account': tweet.get('account', '')
+                        }
+        except Exception as e:
+            print(f"Warning: Could not load ranked.json: {e}")
+
+    return rankings, ranking_enabled
+
 def generate_html():
     accounts = []
     # Priority 1: ACCOUNTS env var
@@ -60,7 +83,10 @@ def generate_html():
             for row in reader:
                 if row and row[0].strip():
                     accounts.append(row[0].strip())
-                    
+
+    # Load ranking data
+    rankings, ranking_enabled = load_ranked_data()
+
     all_tweets = []
     account_stats = {}
     
@@ -104,12 +130,23 @@ def generate_html():
                         scraped_date = tweet.get('scraped_at', '')[:11]
                         if scraped_date == today_str:
                             tweets_scraped_today += 1
-                            
+
                         tweet['accountName'] = data.get('account', account)
                         tweet['accountTotalTweets'] = acct_total
                         tweet['accountUpdatedAt'] = upd_str
                         tweet['parsedTimestamp'] = parse_date(tweet.get('date', ''), tweet.get('time', ''))
                         tweet['avatarColor'] = account_color
+
+                        # Add ranking data if available
+                        tweet_url = tweet.get('tweetUrl', '')
+                        if tweet_url in rankings:
+                            rank_data = rankings[tweet_url]
+                            tweet['topScore'] = rank_data.get('top_score', 0)
+                            tweet['topRank'] = rank_data.get('top_rank', 0)
+                        else:
+                            tweet['topScore'] = 0
+                            tweet['topRank'] = 0
+
                         all_tweets.append(tweet)
             except Exception as e:
                 print(f"Error reading {json_file}: {e}")
@@ -131,6 +168,7 @@ def generate_html():
     latestUpdateMs = int(latest_update_timestamp * 1000) if latest_update_timestamp else 0
     tweets_json_str = json.dumps(all_tweets)
     accounts_json_str = json.dumps(account_stats)
+    ranking_enabled_str = "true" if ranking_enabled else "false"
     
     html_content = f"""<!DOCTYPE html>
 <html lang="en">
@@ -681,6 +719,7 @@ def generate_html():
                     <select id="sort-select" class="filter-select" onchange="onSortChange()">
                         <option value="desc">Newest First</option>
                         <option value="asc">Oldest First</option>
+                        <option value="top">Top Tweets</option>
                     </select>
                     <div class="date-range-popup" id="date-range-popup">
                         <input type="date" id="date-from" class="date-input">
@@ -745,6 +784,7 @@ def generate_html():
         const tweetsData = {tweets_json_str};
         const accountsData = {accounts_json_str};
         const latestUpdateMs = {latestUpdateMs};
+        const rankingEnabled = {ranking_enabled_str};
         
         let activeAccountFilter = 'all';
         let searchQuery = '';
@@ -952,6 +992,14 @@ def generate_html():
                 }}
             }}
             res.sort((a, b) => {{
+                if (sortOrder === 'top') {{
+                    // Sort by top score descending
+                    const sa = a.topScore || 0;
+                    const sb = b.topScore || 0;
+                    if (sb !== sa) return sb - sa;
+                    // Tie-breaker: newest first
+                    return (b.parsedTimestamp || 0) - (a.parsedTimestamp || 0);
+                }}
                 const ta = a.parsedTimestamp || 0;
                 const tb = b.parsedTimestamp || 0;
                 return sortOrder === 'desc' ? (tb - ta) : (ta - tb);
@@ -1035,13 +1083,23 @@ def generate_html():
             const toRender = filteredData.slice(startIndex, endIndex);
 
             let html = '';
-            toRender.forEach(tweet => {{
+            toRender.forEach((tweet, idx) => {{
                 const avatarLetter = (tweet.accountName || 'X')[0].toUpperCase();
                 const displayName = tweet.accountName || 'Unknown';
                 const handle = `@${{tweet.accountName || 'unknown'}}`;
                 const text = escapeHTML(tweet.text);
                 const tweetLink = tweet.tweetUrl ? `<a href="${{tweet.tweetUrl}}" target="_blank">View on X</a>` : '';
                 const scrapedIcon = `<svg viewBox="0 0 24 24"><path d="M12 2C6.486 2 2 6.486 2 12s4.486 10 10 10 10-4.486 10-10S17.514 2 12 2zm0 18c-4.411 0-8-3.589-8-8s3.589-8 8-8 8 3.589 8 8-3.589 8-8 8zm.293-13.707L11 7.586V12a1 1 0 00.293.707l3 3 1.414-1.414L13 11.586V7.707h-.707z"></path></svg>`;
+
+                // Score badge (only show if ranking enabled and score > 0)
+                let scoreBadge = '';
+                if (rankingEnabled && tweet.topScore > 0) {{
+                    const scoreColor = tweet.topScore >= 70 ? '#00ba7c' : tweet.topScore >= 40 ? '#ffd400' : '#71767b';
+                    const rankDisplay = tweet.topRank > 0 ? `#${{tweet.topRank}}` : '';
+                    scoreBadge = `<span class="score-badge" style="background-color: ${{scoreColor}}20; color: ${{scoreColor}}; border: 1px solid ${{scoreColor}}50; padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: 700; margin-left: 8px;" title="Relevance Score: ${{tweet.topScore.toFixed(1)}}">
+                        ${{rankDisplay ? rankDisplay + ' · ' : ''}}${{tweet.topScore.toFixed(0)}}
+                    </span>`;
+                }}
 
                 html += `
                     <div class="tweet" onclick="if('${{tweet.tweetUrl}}') window.open('${{tweet.tweetUrl}}', '_blank')">
@@ -1053,6 +1111,7 @@ def generate_html():
                                 <span class="dot-sep">\\u00b7</span>
                                 <span class="time">${{tweet.displayTime || formatDisplayTime(tweet.date, tweet.time)}}</span>
                                 <span class="time-ago" data-ts="${{tweet.parsedTimestamp || 0}}">${{timeAgo(tweet.parsedTimestamp)}}</span>
+                                ${{scoreBadge}}
                             </div>
                             <div class="tweet-text">${{text}}</div>
                             <div class="tweet-meta">

@@ -13,8 +13,9 @@ import json
 import logging
 from datetime import datetime
 from pathlib import Path
+from typing import List, Dict, Any, Optional
 
-from config.settings import ROOT_DIR, IST
+from config.settings import ROOT_DIR, IST, CFG
 
 log = logging.getLogger("xscraper")
 
@@ -92,6 +93,22 @@ def save_tweets(
     # Sort descending (latest first)
     unique.sort(key=_date_sort_key, reverse=True)
 
+    # Score tweets if ranking is enabled (fast, incremental)
+    if CFG.ENABLE_RANKING:
+        try:
+            from ranking.hooks import on_new_tweets
+            # Only score the newest tweets (first 50) for performance
+            to_score = unique[:50]
+            scored = on_new_tweets(account, to_score)
+            # Merge scores back
+            score_map = {t.get("tweetUrl"): t.get("top_score", 0) for t in scored}
+            for tw in unique:
+                url = tw.get("tweetUrl", "")
+                if url in score_map:
+                    tw["_temp_score"] = score_map[url]
+        except Exception as e:
+            log.warning("Ranking during save failed: %s", e)
+
     now_ist = datetime.now(IST).strftime("%d-%b-%Y %I:%M:%S %p IST")
 
     payload = {
@@ -114,6 +131,14 @@ def save_tweets(
         _save_csv(csv_path, unique)
         log.info("Saved %d tweets to CSV → %s", len(unique), csv_path)
 
+    # Update ranked.json immediately after saving tweets
+    if CFG.ENABLE_RANKING:
+        try:
+            from ranking.ranker import rank_and_save
+            rank_and_save()
+        except Exception as e:
+            log.debug("Ranked.json update skipped: %s", e)
+
 
 def _save_csv(path: Path, tweets: list[dict]) -> None:
     """Write tweets to a CSV file."""
@@ -125,3 +150,86 @@ def _save_csv(path: Path, tweets: list[dict]) -> None:
         for tw in tweets:
             writer.writerow(tw)
     tmp.replace(path)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Ranking Integration
+# ──────────────────────────────────────────────────────────────────────────────
+
+def score_and_rank_tweets(
+    account: str,
+    new_tweets: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """
+    Score newly fetched tweets if ranking is enabled.
+
+    Args:
+        account: Account handle
+        new_tweets: List of newly fetched tweets
+
+    Returns:
+        List of tweets (with scores if ranking enabled, unchanged otherwise)
+    """
+    if not CFG.ENABLE_RANKING or not new_tweets:
+        return new_tweets
+
+    try:
+        from ranking.ranker import score_new_tweets
+        return score_new_tweets(account, new_tweets)
+    except ImportError as e:
+        log.warning("Ranking module not available: %s", e)
+        return new_tweets
+    except Exception as e:
+        log.error("Failed to score tweets: %s", e)
+        return new_tweets
+
+
+def update_ranked_json(force_rescore: bool = False) -> Optional[Path]:
+    """
+    Update the global ranked.json file.
+
+    Called periodically or after scraping to update rankings.
+
+    Args:
+        force_rescore: If True, rescore all tweets instead of using cache
+
+    Returns:
+        Path to ranked.json if successful, None otherwise
+    """
+    if not CFG.ENABLE_RANKING:
+        return None
+
+    try:
+        from ranking.ranker import rank_and_save
+        return rank_and_save(force_rescore=force_rescore)
+    except ImportError as e:
+        log.warning("Ranking module not available: %s", e)
+        return None
+    except Exception as e:
+        log.error("Failed to update rankings: %s", e)
+        return None
+
+
+def get_top_ranked_tweets(limit: int = 100) -> List[Dict[str, Any]]:
+    """
+    Get the top ranked tweets from ranked.json.
+
+    Args:
+        limit: Maximum number of tweets to return
+
+    Returns:
+        List of top ranked tweets
+    """
+    ranked_path = ROOT_DIR / "ranked.json"
+
+    if not ranked_path.exists():
+        return []
+
+    try:
+        with open(ranked_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            tweets = data.get("tweets", [])
+            return tweets[:limit]
+    except (json.JSONDecodeError, OSError) as e:
+        log.warning("Could not load ranked tweets: %s", e)
+        return []

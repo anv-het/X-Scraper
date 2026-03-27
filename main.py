@@ -28,7 +28,7 @@ from pathlib import Path
 # ──────────────────────────────────────────────────────────────────────────────
 from config.settings import CFG, ROOT_DIR, ACCOUNTS_CSV, DB_PATH, IST
 from utils.logger import setup_logging, get_logger, log_block
-from utils.output import output_path, load_existing_tweets, save_tweets
+from utils.output import output_path, load_existing_tweets, save_tweets, update_ranked_json
 from db.sqlite_store import init_db, get_scraped_urls
 
 # ── Logger init (must happen before other local imports that call get_logger)
@@ -51,6 +51,26 @@ if CFG.USE_AUTH_API:
         scrape_account_api,
         RateLimitError,
     )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Dashboard / Rankings Refresh
+# ──────────────────────────────────────────────────────────────────────────────
+
+def _refresh_dashboard_and_rankings():
+    """Update rankings and regenerate dashboard HTML."""
+    # Update rankings if enabled
+    try:
+        update_ranked_json()
+    except Exception as exc:
+        log.debug("[ranking] Update failed: %s", exc)
+
+    # Regenerate dashboard
+    try:
+        from dashboard.generate_summary import generate_html
+        generate_html()
+    except Exception as exc:
+        log.debug("[dashboard] Refresh failed: %s", exc)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -251,6 +271,8 @@ def main() -> None:
                         delay = random.uniform(CFG.ACCOUNT_DELAY_MIN, CFG.ACCOUNT_DELAY_MAX)
                         log.info("Waiting %.0fs before next account…", delay)
                         _sleep_interruptible(delay)
+                # Refresh dashboard and rankings after each cycle
+                _refresh_dashboard_and_rankings()
                 if not continuous or stop_flag:
                     break
                 poll = CFG.POLL_INTERVAL + random.uniform(-5, 10)
@@ -293,6 +315,9 @@ def main() -> None:
                     except Exception as exc:
                         log.error("Error scraping @%s: %s", account, exc, exc_info=True)
                         log_block(LOGS_DIR, account, f"Exception: {exc}")
+
+                # Refresh dashboard and rankings after each cycle
+                _refresh_dashboard_and_rankings()
 
                 if not continuous or stop_flag:
                     break

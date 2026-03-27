@@ -75,6 +75,13 @@ from scrapers.async_fetcher import AsyncFetcher  # noqa: E402
 def _refresh_dashboard():
     """Regenerate dashboard HTML so the browser auto-refresh picks up new tweets."""
     try:
+        # Update rankings if enabled (before dashboard refresh)
+        from utils.output import update_ranked_json
+        update_ranked_json()
+    except Exception as exc:
+        log.debug("[ranking] Update failed: %s", exc)
+
+    try:
         from dashboard.generate_summary import generate_html
         generate_html()
     except Exception as exc:

@@ -148,6 +148,9 @@ class Config:
     SAVE_JSON: bool          = env_bool("SAVE_JSON", True)
     SAVE_CSV: bool           = env_bool("SAVE_CSV", True)
 
+    # ── Tweet Ranking ───────────────────────────────────────────────────────
+    ENABLE_RANKING: bool     = env_bool("ENABLE_RANKING", False)
+
 
 CFG = Config()
 ACCOUNTS_CSV = ROOT_DIR / "accounts.csv"

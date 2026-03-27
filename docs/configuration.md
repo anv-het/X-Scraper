@@ -180,3 +180,24 @@ LOG_LEVEL=INFO
 | `ASYNC_TWEET_COUNT` | `5` | Tweets per request (small = fast + safe) |
 | `ASYNC_MAX_POLL_PAGES` | `1` | Max API pages per account per poll cycle (1 for real-time, 3+ for catchup) |
 | `REDIS_URL` | `redis://localhost:6379/0` | Redis connection URL for since-ID tracking and fast dedup |
+
+---
+
+## Ranking Relevance Mode (Optional)
+
+Use these settings if tweet ranking is enabled (`ENABLE_RANKING=true`).
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `RANK_RELEVANCE_MODE` | `keywords` | Relevance strategy: `keywords`, `embeddings`, or `both` |
+| `RANK_USE_EMBEDDINGS` | `false` | Legacy compatibility switch. If mode is unset/invalid and this is `true`, mode falls back to `both` |
+| `RANK_EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | Sentence-transformers model name |
+| `RANK_EMBEDDING_THRESHOLD` | `0.35` | Minimum similarity required for embedding relevance |
+| `RANK_CONTENT_BLEND_KEYWORD` | `0.60` | Keyword blend weight when mode is `both` |
+| `RANK_CONTENT_BLEND_EMBEDDING` | `0.40` | Embedding blend weight when mode is `both` |
+
+Install embeddings dependency only if you use `embeddings` or `both` mode:
+
+```bash
+pip install sentence-transformers
+```
